@@ -6,40 +6,55 @@
 <title>Aggiorna playlist artista</title>
 <style>
 :root{color-scheme:dark}
-body{margin:0;background:#121212;color:#fff;font:14px/1.5 system-ui,sans-serif}
-main{max-width:760px;margin:auto;padding:24px 16px 80px}
-h1{font-size:28px;letter-spacing:-.02em}h3{margin:24px 0 4px}
-button{background:#2a2a2a;color:#fff;border:0;border-radius:99px;padding:9px 18px;font:600 14px system-ui;cursor:pointer}
-button.go{background:#1ed760;color:#000}button:disabled{opacity:.4;cursor:default}
-input[type=search]{width:100%;box-sizing:border-box;background:#2a2a2a;color:#fff;border:0;border-radius:6px;padding:11px;margin:10px 0}
-input[type=checkbox]{accent-color:#1ed760}
-.bar{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
-.row{display:flex;gap:10px;align-items:center;padding:7px 8px;border-radius:6px}.row:hover{background:#242424}
-.row span{flex:1;min-width:0}small{color:#b3b3b3;display:block}
-.tag{font-size:12px;color:#b3b3b3}.off span{text-decoration:line-through;opacity:.4}
-#list{max-height:340px;overflow:auto;background:#181818;border-radius:8px;padding:6px}
-#log{background:#000;border-radius:8px;padding:12px;white-space:pre-wrap;max-height:260px;overflow:auto;font-size:13px}
+*{box-sizing:border-box}
+body{margin:0;background:#000;color:#fff;font:14px/1.5 Figtree,"Helvetica Neue",Arial,sans-serif}
+.shell{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:8px;padding:8px;height:100vh;height:100dvh}
+main,aside{background:#121212;border-radius:8px;min-height:0}
+main{overflow:auto;padding:0 24px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:20px 0 8px}
+h1{font-size:30px;letter-spacing:-.03em;margin:0}h2{font-size:14px;margin:0}h3{margin:28px 0 8px;font-size:20px}
+button{background:#2a2a2a;color:#fff;border:0;border-radius:99px;padding:9px 18px;font:700 14px inherit;font-family:inherit;cursor:pointer}
+button:hover:enabled{filter:brightness(1.2)}button.go{background:#1ed760;color:#000;padding:12px 26px}button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.tools,.actions{position:sticky;background:#121212;display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 0;z-index:2}
+.tools{top:0}.actions{bottom:0}
+input[type=search]{flex:1;min-width:180px;background:#242424;color:#fff;border:0;border-radius:99px;padding:11px 18px;font:inherit}
+#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:4px;margin:0 -12px}
+.card{position:relative;padding:12px;border-radius:8px;cursor:pointer;min-width:0}
+.card:hover{background:#1f1f1f}.card:has(:checked){background:#2a2a2a}
+.cover{display:grid;place-items:center;width:100%;aspect-ratio:1;object-fit:cover;border-radius:6px;background:#282828;font-size:48px;color:#7f7f7f;box-shadow:0 8px 20px #0007}
+.card input{position:absolute;top:20px;right:20px;appearance:none;width:28px;height:28px;margin:0;border-radius:50%;background:#000a;border:2px solid #fff;cursor:pointer}
+.card input:checked{background:#1ed760;border-color:#1ed760}
+.card input:checked::after{content:"✓";display:block;text-align:center;color:#000;font:900 17px/24px sans-serif}
+.card b,.card small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.card b{display:block;margin-top:10px;font-size:15px}
+small{color:#b3b3b3;display:block}
+.row{display:flex;gap:12px;align-items:center;padding:8px;border-radius:6px}.row:hover{background:#242424}
+.row span{flex:1;min-width:0}.tag{font-size:12px;color:#b3b3b3}.off span{text-decoration:line-through;opacity:.4}
+aside{display:flex;flex-direction:column;overflow:hidden}
+aside div.head{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-bottom:1px solid #282828}
+#log{flex:1;overflow:auto;padding:12px 16px;font:12px/1.7 ui-monospace,Consolas,monospace;color:#b3b3b3;overflow-wrap:anywhere;white-space:pre-wrap}
+#log .ok{color:#1ed760}#log .err{color:#ff6b6b}#log .warn{color:#ffc862}
 dialog{background:#282828;color:#fff;border:0;border-radius:12px;width:min(420px,90vw)}
 dialog button{display:flex;gap:12px;align-items:center;width:100%;margin:6px 0;border-radius:8px;text-align:left}
 dialog img{width:48px;height:48px;border-radius:50%;object-fit:cover}dialog a{color:#1ed760}
 [hidden]{display:none!important}
+@media(max-width:800px){.shell{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) 30dvh}main{padding:0 14px}h1{font-size:22px}}
 </style>
 </head>
 <body>
+<div class="shell">
 <main>
-<h1>Aggiorna le playlist dei tuoi artisti</h1>
-<div class="bar"><button id="login" class="go">Accedi con Spotify</button><button id="logout" hidden>Esci</button></div>
+<header><h1>Le tue playlist</h1><div><button id="login" class="go">Accedi con Spotify</button><button id="logout" hidden>Esci</button></div></header>
 <section id="app" hidden>
-  <input type="search" id="filter" placeholder="Filtra playlist" aria-label="Filtra playlist">
-  <div class="bar"><button id="all">Seleziona tutte</button><button id="none">Deseleziona tutte</button></div>
+  <div class="tools"><input type="search" id="filter" placeholder="Cerca per nome o proprietario" aria-label="Filtra playlist"><button id="all">Seleziona tutte</button><button id="none">Deseleziona tutte</button></div>
   <div id="list">Carico le playlist…</div>
-  <div class="bar"><button id="scan" class="go">Mostra anteprima</button></div>
   <div id="preview"></div>
-  <div class="bar"><button id="update" class="go" hidden>Aggiorna playlist selezionate</button></div>
+  <div class="actions"><button id="scan" class="go">Mostra anteprima</button><button id="update" class="go" hidden>Aggiorna playlist selezionate</button><small id="count">0 selezionate</small></div>
 </section>
-<h3>Log</h3><div id="log" aria-live="polite"></div>
-<dialog id="dlg"></dialog>
 </main>
+<aside><div class="head"><h2>Console</h2><button id="clear">Pulisci</button></div><div id="log" role="log"></div></aside>
+</div>
+<dialog id="dlg"></dialog>
 <script>
 // ===== CONFIGURAZIONE =====
 const CLIENT_ID = '848322e3120341c4867896a1e9c1a4a4';
@@ -49,7 +64,11 @@ const SCOPES = 'playlist-read-private playlist-read-collaborative playlist-modif
 const API = 'https://api.spotify.com/v1';
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const log = m => { $('log').textContent += m + '\n'; $('log').scrollTop = 1e9; };
+const log = m => {
+  const kind = /ERRORE/.test(m) ? 'err' : /✔|terminata/.test(m) ? 'ok' : /Limite|saltato/.test(m) ? 'warn' : '';
+  $('log').append(el('div', { className: kind, textContent: m }));
+  $('log').scrollTop = 1e9;
+};
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 let playlists = [], plans = new Map(), refreshing = null;
 const discCache = new Map();
@@ -173,11 +192,20 @@ async function discography(id) {
 async function loadPlaylists() {
   const me = await api('/me');
   playlists = (await pages('/me/playlists?limit=50')).filter(p => p && (p.owner.id === me.id || p.collaborative));
-  $('list').replaceChildren(...playlists.map(p => el('label', { className: 'row' },
-    el('input', { type: 'checkbox', value: p.id }), el('span', { textContent: p.name }))));
+  $('list').replaceChildren(...playlists.map(p => {
+    const src = p.images?.[0]?.url;
+    const cover = src ? el('img', { className: 'cover', src, alt: '', loading: 'lazy' })
+      : el('span', { className: 'cover', textContent: '♪' });
+    const owner = p.owner.id === me.id ? 'Tu' : p.owner.display_name || p.owner.id;
+    return el('label', { className: 'card', title: p.name }, cover,
+      el('input', { type: 'checkbox', value: p.id }),
+      el('b', { textContent: p.name }),
+      el('small', { textContent: 'Di ' + owner + (p.collaborative ? ', collaborativa' : '') }));
+  }));
   log(`Caricate ${playlists.length} playlist modificabili.`);
 }
 const checked = () => [...$('list').querySelectorAll('input:checked')].map(i => i.value);
+const tally = () => $('count').textContent = `${checked().length} selezionate`;
 const visibleRows = () => [...$('list').children].filter(r => !r.hidden);
 
 async function scan() {
@@ -204,6 +232,7 @@ async function scan() {
     } catch (e) { log(`ERRORE (${p.name}): ${e.message}`); }
   }
   $('update').hidden = ![...plans.values()].some(x => x.add.length);
+  if (plans.size) $('preview').scrollIntoView({ behavior: 'smooth' });
 }
 
 function render({ p, add, excluded }) {
@@ -255,8 +284,10 @@ async function busy(fn) {
 $('login').onclick = login;
 $('logout').onclick = () => { localStorage.removeItem('sp_tokens'); location.reload(); };
 $('filter').oninput = e => [...$('list').children].forEach(r => r.hidden = !clean(r.textContent).includes(clean(e.target.value)));
-$('all').onclick = () => visibleRows().forEach(r => r.querySelector('input').checked = true);
-$('none').onclick = () => $('list').querySelectorAll('input').forEach(i => i.checked = false);
+$('all').onclick = () => { visibleRows().forEach(r => r.querySelector('input').checked = true); tally(); };
+$('none').onclick = () => { $('list').querySelectorAll('input').forEach(i => i.checked = false); tally(); };
+$('list').onchange = tally;
+$('clear').onclick = () => $('log').replaceChildren();
 $('scan').onclick = () => checked().length ? busy(scan) : log('Seleziona almeno una playlist.');
 $('update').onclick = () => busy(update);
 
