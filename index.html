@@ -52,7 +52,7 @@ dialog img{width:48px;height:48px;border-radius:50%;object-fit:cover}dialog a{co
   <div class="tools"><input type="search" id="filter" placeholder="Cerca per nome o proprietario" aria-label="Filtra playlist"><button id="all">Seleziona tutte</button><button id="none">Deseleziona tutte</button><button id="hide">Nascondi selezionate</button><button id="folder">Sposta in cartella</button><button id="hidden">Mostra nascoste</button></div>
   <div id="list">Carico le playlist…</div>
   <div id="preview"></div>
-  <div class="actions"><button id="scan" class="go">Mostra anteprima</button><button id="update" class="go" hidden>Aggiorna playlist selezionate</button><small id="count">0 selezionate</small></div>
+  <div class="actions"><button id="scan" class="go">Mostra anteprima</button><button id="update" class="go" hidden>Aggiorna playlist selezionate</button><button id="stop" hidden>Ferma</button><small id="count">0 selezionate</small></div>
 </section>
 </main>
 <aside><div class="head"><h2>Console</h2><button id="clear">Pulisci</button></div><div id="log" role="log"></div></aside>
@@ -66,7 +66,13 @@ const REDIRECT_URI = 'https://gqbb.github.io/spotifyupdate/';
 const SCOPES = 'playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private';
 const API = 'https://api.spotify.com/v1';
 const $ = id => document.getElementById(id);
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+let ctrl = new AbortController();
+const sleep = ms => new Promise((resolve, reject) => {
+  const stop = () => { clearTimeout(timer); reject(new Error('Fermato.')); };
+  const timer = setTimeout(() => { ctrl.signal.removeEventListener('abort', stop); resolve(); }, ms);
+  ctrl.signal.addEventListener('abort', stop, { once: true });
+  if (ctrl.signal.aborted) stop();
+});
 const log = m => {
   const kind = /ERRORE/.test(m) ? 'err' : /✔|terminata/.test(m) ? 'ok' : /Limite|saltato/.test(m) ? 'warn' : '';
   $('log').append(el('div', { className: kind, textContent: m }));
@@ -110,14 +116,15 @@ const refresh = () => refreshing ||= getToken({ grant_type: 'refresh_token', ref
 async function api(path, opts = {}) {
   let renewed = false;
   for (let i = 0; i < 8; i++) {
+    if (ctrl.signal.aborted && !opts.method) throw new Error('Fermato.');
     let t = tokens();
     if (!t) throw new Error('Sessione scaduta: accedi di nuovo.');
     if (Date.now() > t.expires) t = await refresh();
-    const r = await fetch(path.startsWith('http') ? path : API + path, { ...opts,
+    const r = await fetch(path.startsWith('http') ? path : API + path, { ...opts, signal: opts.method ? undefined : ctrl.signal,
       headers: { Authorization: 'Bearer ' + t.access, 'Content-Type': 'application/json' } });
     if (r.status === 429) {
       const wait = Number(r.headers.get('Retry-After')) || 2 ** (i + 1);
-      if (wait > 300) throw new Error(`Quota Spotify esaurita: riprova tra ${Math.ceil(wait / 60)} minuti.`);
+      if (wait > 300) throw Object.assign(new Error(`Quota Spotify esaurita: riprova tra ${Math.ceil(wait / 60)} minuti.`), { quota: true });
       log(`Limite richieste: attendo ${wait}s…`); await sleep((wait + 1) * 1000); continue;
     }
     if (r.status === 401 && !renewed) { renewed = true; await refresh(); continue; }
@@ -279,8 +286,8 @@ function moveToFolder() {
 
 async function scan() {
   plans.clear(); $('preview').replaceChildren(); $('update').hidden = true;
-  discCache.clear();
   for (const id of checked()) {
+    if (ctrl.signal.aborted) break;
     const p = playlists.find(x => x.id === id);
     try {
       log(`\n▶ ${p.name}: analizzo…`);
@@ -298,9 +305,14 @@ async function scan() {
       log(`${artist.name}: ${add.length} da aggiungere, ${already} già presenti, ${dupes} duplicati scartati.`);
       plans.set(id, { p, add, present, excluded: new Set() });
       render(plans.get(id));
-    } catch (e) { log(`ERRORE (${p.name}): ${e.message}`); }
+    } catch (e) {
+      if (ctrl.signal.aborted) break;
+      log(`ERRORE (${p.name}): ${e.message}`);
+      if (e.quota) break;
+    }
   }
   $('update').hidden = ![...plans.values()].some(x => x.add.length);
+  if (ctrl.signal.aborted) log(`Analisi fermata: ${plans.size} playlist pronte per l’aggiornamento.`);
   if (plans.size) $('preview').scrollIntoView({ behavior: 'smooth' });
 }
 
@@ -323,7 +335,8 @@ function related(t, present) {
   });
 }
 
-function render({ p, add, excluded, present }) {
+function render(plan) {
+  const { p, add, excluded, present } = plan;
   const title = el('h3');
   const count = () => title.textContent = `${p.name}: ${add.length - excluded.size} brani da aggiungere`;
   const fresh = [], versions = [];
@@ -341,6 +354,7 @@ function render({ p, add, excluded, present }) {
       count();
     };
     btn.onclick = () => set(!excluded.has(t.uri));
+    if (excluded.has(t.uri)) queueMicrotask(() => set(true));
     return { row, set };
   };
   for (const t of add) {
@@ -353,34 +367,53 @@ function render({ p, add, excluded, present }) {
     el('button', { textContent: 'Includi tutte', onclick: () => items.forEach(i => i.set(false)) })),
     ...items.map(i => i.row)] : [];
   count();
-  $('preview').append(el('div', {}, title,
-    ...section('Canzoni che non hai', fresh), ...section('Remix e versioni di brani che hai', versions)));
+  const old = plan.box;
+  plan.box = el('div', {}, title,
+    ...section('Canzoni che non hai', fresh), ...section('Remix e versioni di brani che hai', versions));
+  old ? old.replaceWith(plan.box) : $('preview').append(plan.box);
 }
 
 async function update() {
-  const selected = checked();
-  for (const [id, { p, add, excluded }] of plans) {
-    if (!selected.includes(id)) continue;
+  const selectedIds = checked();
+  for (const [id, plan] of plans) {
+    if (ctrl.signal.aborted) break;
+    if (!selectedIds.includes(id)) continue;
+    const { p, add, excluded } = plan;
     const uris = add.filter(t => !excluded.has(t.uri)).map(t => t.uri);
-    let done = 0;
+    let done = 0, keep = false;
     try {
-      for (; done < uris.length; done = Math.min(done + 100, uris.length))
+      while (done < uris.length && !ctrl.signal.aborted) {
         await api(`/playlists/${id}/items`, { method: 'POST', body: JSON.stringify({ uris: uris.slice(done, done + 100) }) });
+        done = Math.min(done + 100, uris.length);
+      }
+      keep = done < uris.length;
       log(`✔ ${p.name}: ${done} aggiunti, ${excluded.size} esclusi manualmente.`);
-    } catch (e) { log(`ERRORE (${p.name}) dopo ${done} brani aggiunti: ${e.message}\nRifai l’anteprima prima di riprovare.`); }
-    plans.delete(id);
+    } catch (e) {
+      keep = ctrl.signal.aborted || e.quota;
+      log(`ERRORE (${p.name}) dopo ${done} brani aggiunti: ${e.message}` + (keep ? '' : '\nRifai l’anteprima prima di riprovare.'));
+      if (e.quota) ctrl.abort();
+    }
+    if (keep) {
+      const added = new Set(uris.slice(0, done));
+      plan.add = add.filter(t => !added.has(t.uri));
+      render(plan);
+    } else { plan.box.remove(); plans.delete(id); }
   }
-  $('preview').replaceChildren(); plans.clear(); $('update').hidden = true;
-  log('Operazione terminata.');
+  $('update').hidden = !plans.size;
+  log(ctrl.signal.aborted ? 'Aggiornamento fermato: i brani rimasti sono ancora in anteprima.' : 'Operazione terminata.');
 }
 
 /* ---------- Avvio ---------- */
 async function busy(fn) {
   const controls = document.querySelectorAll('button,#list input');
-  controls.forEach(b => b.disabled = true);
+  ctrl = new AbortController();
+  controls.forEach(b => b.disabled = b.id !== 'stop');
+  $('stop').disabled = false;
+  $('stop').hidden = fn !== scan && fn !== update;
   // il dialogo di scelta artista resta utilizzabile: i suoi pulsanti nascono dopo
   try { await fn(); } catch (e) { log('ERRORE: ' + e.message); }
   document.querySelectorAll('button,#list input').forEach(b => b.disabled = false);
+  $('stop').hidden = true;
 }
 $('login').onclick = login;
 $('logout').onclick = () => { localStorage.removeItem('sp_tokens'); location.reload(); };
@@ -390,6 +423,7 @@ $('none').onclick = () => { selected.clear(); renderList(); };
 $('hidden').onclick = () => { showHidden = !showHidden; selected.clear(); renderList(); };
 $('hide').onclick = toggleHidden;
 $('folder').onclick = moveToFolder;
+$('stop').onclick = () => { ctrl.abort(); $('stop').disabled = true; log('Mi fermo…'); };
 $('clear').onclick = () => $('log').replaceChildren();
 $('scan').onclick = () => checked().length ? busy(scan) : log('Seleziona almeno una playlist.');
 $('update').onclick = () => busy(update);
