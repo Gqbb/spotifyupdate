@@ -19,7 +19,9 @@ button:hover:enabled{filter:brightness(1.2)}button.go{background:#1ed760;color:#
 .tools,.actions{position:sticky;background:#121212;display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 0;z-index:2}
 .tools{top:0}.actions{bottom:0}
 input[type=search]{flex:1;min-width:180px;background:#242424;color:#fff;border:0;border-radius:99px;padding:11px 18px;font:inherit}
-#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:4px;margin:0 -12px}
+summary{cursor:pointer;font-size:18px;font-weight:700;margin:18px 0 6px}.pick{font-size:12px;padding:4px 12px;margin-left:8px}
+dialog input{width:100%;margin-top:10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:4px;margin:0 -12px}
 .card{position:relative;padding:12px;border-radius:8px;cursor:pointer;min-width:0}
 .card:hover{background:#1f1f1f}.card:has(:checked){background:#2a2a2a}
 .cover{display:grid;place-items:center;width:100%;aspect-ratio:1;object-fit:cover;border-radius:6px;background:#282828;font-size:48px;color:#7f7f7f;box-shadow:0 8px 20px #0007}
@@ -47,7 +49,7 @@ dialog img{width:48px;height:48px;border-radius:50%;object-fit:cover}dialog a{co
 <main>
 <header><h1>Le tue playlist</h1><div><button id="login" class="go">Accedi con Spotify</button><button id="logout" hidden>Esci</button></div></header>
 <section id="app" hidden>
-  <div class="tools"><input type="search" id="filter" placeholder="Cerca per nome o proprietario" aria-label="Filtra playlist"><button id="all">Seleziona tutte</button><button id="none">Deseleziona tutte</button></div>
+  <div class="tools"><input type="search" id="filter" placeholder="Cerca per nome o proprietario" aria-label="Filtra playlist"><button id="all">Seleziona tutte</button><button id="none">Deseleziona tutte</button><button id="hide">Nascondi selezionate</button><button id="folder">Sposta in cartella</button><button id="hidden">Mostra nascoste</button></div>
   <div id="list">Carico le playlist…</div>
   <div id="preview"></div>
   <div class="actions"><button id="scan" class="go">Mostra anteprima</button><button id="update" class="go" hidden>Aggiorna playlist selezionate</button><small id="count">0 selezionate</small></div>
@@ -206,21 +208,74 @@ async function discography(id) {
 async function loadPlaylists() {
   const me = await api('/me');
   playlists = (await pages('/me/playlists?limit=50')).filter(p => p && (p.owner.id === me.id || p.collaborative));
-  $('list').replaceChildren(...playlists.map(p => {
-    const src = p.images?.[0]?.url;
-    const cover = src ? el('img', { className: 'cover', src, alt: '', loading: 'lazy' })
-      : el('span', { className: 'cover', textContent: '♪' });
-    const owner = p.owner.id === me.id ? 'Tu' : p.owner.display_name || p.owner.id;
-    return el('label', { className: 'card', title: p.name }, cover,
-      el('input', { type: 'checkbox', value: p.id }),
-      el('b', { textContent: p.name }),
-      el('small', { textContent: 'Di ' + owner + (p.collaborative ? ', collaborativa' : '') }));
-  }));
+  meId = me.id;
+  renderList();
   log(`Caricate ${playlists.length} playlist modificabili.`);
 }
-const checked = () => [...$('list').querySelectorAll('input:checked')].map(i => i.value);
-const tally = () => $('count').textContent = `${checked().length} selezionate`;
-const visibleRows = () => [...$('list').children].filter(r => !r.hidden);
+const selected = new Set();
+const org = { hidden: [], folders: {}, ...JSON.parse(localStorage.getItem('sp_org') || '{}') };
+let meId = '', showHidden = false;
+const checked = () => [...selected];
+const isHidden = id => org.hidden.includes(id);
+const saveOrg = () => localStorage.setItem('sp_org', JSON.stringify(org));
+function shown() {
+  const q = clean($('filter').value);
+  return playlists.filter(p => isHidden(p.id) === showHidden && clean(`${p.name} ${p.owner.display_name || ''} ${org.folders[p.id] || ''}`).includes(q));
+}
+const tally = () => {
+  $('count').textContent = `${selected.size} selezionate`;
+  $('hide').textContent = showHidden ? 'Ripristina selezionate' : 'Nascondi selezionate';
+  $('hidden').textContent = showHidden ? 'Torna alle playlist' : `Mostra nascoste (${playlists.filter(p => isHidden(p.id)).length})`;
+  $('scan').hidden = showHidden;
+};
+function card(p) {
+  const src = p.images?.[0]?.url;
+  const cover = src ? el('img', { className: 'cover', src, alt: '', loading: 'lazy' }) : el('span', { className: 'cover', textContent: '♪' });
+  const owner = p.owner.id === meId ? 'Tu' : p.owner.display_name || p.owner.id;
+  const box = el('input', { type: 'checkbox', checked: selected.has(p.id) });
+  box.onchange = () => { box.checked ? selected.add(p.id) : selected.delete(p.id); tally(); };
+  return el('label', { className: 'card', title: p.name }, cover, box, el('b', { textContent: p.name }),
+    el('small', { textContent: 'Di ' + owner + (p.collaborative ? ', collaborativa' : '') }));
+}
+function renderList() {
+  const groups = new Map();
+  for (const p of shown()) {
+    const f = org.folders[p.id] || '';
+    groups.set(f, [...(groups.get(f) || []), p]);
+  }
+  const names = [...groups.keys()].sort((a, b) => !a - !b || a.localeCompare(b));
+  const hasFolders = Object.keys(org.folders).length > 0;
+  $('list').replaceChildren(...names.map(name => {
+    const items = groups.get(name), grid = el('div', { className: 'grid' }, ...items.map(card));
+    if (!hasFolders) return grid;
+    const pick = el('button', { className: 'pick', textContent: 'Seleziona cartella', onclick: e => {
+      e.preventDefault(); items.forEach(p => selected.add(p.id)); renderList();
+    } });
+    return el('details', { open: true }, el('summary', {}, `📁 ${name || 'Senza cartella'} (${items.length}) `, pick), grid);
+  }));
+  if (!names.length) $('list').textContent = 'Nessuna playlist da mostrare.';
+  tally();
+}
+function toggleHidden() {
+  for (const id of selected) org.hidden = showHidden ? org.hidden.filter(x => x !== id) : [...new Set([...org.hidden, id])];
+  selected.clear(); saveOrg(); renderList();
+}
+function moveToFolder() {
+  if (!selected.size) return log('Seleziona almeno una playlist.');
+  const d = $('dlg');
+  const move = name => {
+    for (const id of selected) name ? org.folders[id] = name : delete org.folders[id];
+    selected.clear(); saveOrg(); d.close(); renderList();
+  };
+  const input = el('input', { type: 'search', placeholder: 'Nome nuova cartella' });
+  d.oncancel = null;
+  d.replaceChildren(el('h3', { textContent: 'Sposta in cartella' }),
+    ...[...new Set(Object.values(org.folders))].sort().map(n => el('button', { textContent: '📁 ' + n, onclick: () => move(n) })),
+    input, el('button', { textContent: 'Crea e sposta', onclick: () => input.value.trim() && move(input.value.trim()) }),
+    el('button', { textContent: 'Togli dalla cartella', onclick: () => move('') }),
+    el('button', { textContent: 'Annulla', onclick: () => d.close() }));
+  d.showModal();
+}
 
 async function scan() {
   plans.clear(); $('preview').replaceChildren(); $('update').hidden = true;
@@ -329,10 +384,12 @@ async function busy(fn) {
 }
 $('login').onclick = login;
 $('logout').onclick = () => { localStorage.removeItem('sp_tokens'); location.reload(); };
-$('filter').oninput = e => [...$('list').children].forEach(r => r.hidden = !clean(r.textContent).includes(clean(e.target.value)));
-$('all').onclick = () => { visibleRows().forEach(r => r.querySelector('input').checked = true); tally(); };
-$('none').onclick = () => { $('list').querySelectorAll('input').forEach(i => i.checked = false); tally(); };
-$('list').onchange = tally;
+$('filter').oninput = renderList;
+$('all').onclick = () => { shown().forEach(p => selected.add(p.id)); renderList(); };
+$('none').onclick = () => { selected.clear(); renderList(); };
+$('hidden').onclick = () => { showHidden = !showHidden; selected.clear(); renderList(); };
+$('hide').onclick = toggleHidden;
+$('folder').onclick = moveToFolder;
 $('clear').onclick = () => $('log').replaceChildren();
 $('scan').onclick = () => checked().length ? busy(scan) : log('Seleziona almeno una playlist.');
 $('update').onclick = () => busy(update);
