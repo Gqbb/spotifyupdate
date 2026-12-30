@@ -37,6 +37,7 @@ aside div.head{display:flex;justify-content:space-between;align-items:center;pad
 dialog{background:#282828;color:#fff;border:0;border-radius:12px;width:min(420px,90vw)}
 dialog button{display:flex;gap:12px;align-items:center;width:100%;margin:6px 0;border-radius:8px;text-align:left}
 dialog img{width:48px;height:48px;border-radius:50%;object-fit:cover}dialog a{color:#1ed760}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:16px 0 6px}.bar h2{flex:1;font-size:16px}.bar button{padding:5px 12px;font-size:12px}
 [hidden]{display:none!important}
 @media(max-width:800px){.shell{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) 30dvh}main{padding:0 14px}h1{font-size:22px}}
 </style>
@@ -161,9 +162,22 @@ function choose(name, list) {
     d.showModal();
   });
 }
-async function findArtist(name) {
+async function findArtist(name, present) {
+  const key = v => v.normalize('NFC').toLowerCase().trim();
+  // 1) L'artista con lo stesso nome che compare nei brani già in playlist
+  const hits = new Map();
+  for (const t of present) for (const a of t.artists) {
+    if (!a.id || key(a.name) !== key(name)) continue;
+    const h = hits.get(a.id) || { artist: a, n: 0 };
+    h.n++; hits.set(a.id, h);
+  }
+  const ranked = [...hits.values()].sort((x, y) => y.n - x.n);
+  const total = ranked.reduce((sum, h) => sum + h.n, 0);
+  if (ranked.length && ranked[0].n / total >= 0.8) return ranked[0].artist;
+  if (ranked.length) return choose(name, await Promise.all(ranked.map(h => api('/artists/' + h.artist.id))));
+  // 2) Playlist senza brani utili: ricerca su Spotify
   const found = (await api('/search?' + new URLSearchParams({ q: name, type: 'artist', limit: 10 }))).artists.items.filter(Boolean);
-  const exact = found.filter(a => clean(a.name) === clean(name));
+  const exact = found.filter(a => key(a.name) === key(name));
   if (exact.length === 1) return exact[0];
   return found.length ? choose(name, exact.length ? exact : found) : null;
 }
@@ -215,10 +229,10 @@ async function scan() {
     const p = playlists.find(x => x.id === id);
     try {
       log(`\n▶ ${p.name}: analizzo…`);
-      const artist = await findArtist(p.name.trim());
-      if (!artist) { log('Artista non trovato o saltato.'); continue; }
       const present = (await pages(`/playlists/${id}/items?limit=50`))
         .map(x => x.item || x.track).filter(t => t?.artists && t.duration_ms);
+      const artist = await findArtist(p.name.trim(), present);
+      if (!artist) { log('Artista non trovato o saltato.'); continue; }
       const add = []; let already = 0, dupes = 0;
       const seen = [];
       for (const t of await discography(artist.id)) {
@@ -227,7 +241,7 @@ async function scan() {
         if (present.some(s => same(s, t))) already++; else add.push(t);
       }
       log(`${artist.name}: ${add.length} da aggiungere, ${already} già presenti, ${dupes} duplicati scartati.`);
-      plans.set(id, { p, add, excluded: new Set() });
+      plans.set(id, { p, add, present, excluded: new Set() });
       render(plans.get(id));
     } catch (e) { log(`ERRORE (${p.name}): ${e.message}`); }
   }
@@ -235,25 +249,57 @@ async function scan() {
   if (plans.size) $('preview').scrollIntoView({ behavior: 'smooth' });
 }
 
-function render({ p, add, excluded }) {
+const KIND = [[/\b(remix|rmx|mix|rework|bootleg|vip)\b/i, 'Remix'], [/\blive\b/i, 'Live'],
+  [/\b(acoustic|acustic[ao]|unplugged)\b/i, 'Acustica'], [/\b(instrumental|strumentale)\b/i, 'Strumentale'],
+  [/\b(sped ?up|slowed|nightcore)\b/i, 'Velocità modificata'], [/\b(demo|reprise|version|versione|edit)\b/i, 'Altra versione']];
+const EXTRA = /[([][^)\]]*[)\]]|\s[-–]\s.*$/g;
+const baseTitle = n => clean(n.replace(EXTRA, '').replace(/\s(feat\.?|ft\.|featuring)\s.*$/i, '')
+  .replace(/\s(remix|rmx)\b.*$/i, '')) || clean(n);
+function kindOf(n) {
+  const extra = (n.match(EXTRA) || []).join(' ') + (/\b(remix|rmx)\b/i.test(n) ? ' remix' : '');
+  return KIND.find(([re]) => re.test(extra))?.[1];
+}
+function related(t, present) {
+  const base = baseTitle(t.name), kind = kindOf(t.name);
+  return present.find(s => {
+    const other = baseTitle(s.name);
+    // stesso titolo base, oppure (solo per le versioni) titolo contenuto in quello del remix
+    return other === base || (kind && ` ${clean(t.name)} `.includes(` ${other} `));
+  });
+}
+
+function render({ p, add, excluded, present }) {
   const title = el('h3');
   const count = () => title.textContent = `${p.name}: ${add.length - excluded.size} brani da aggiungere`;
-  const rows = add.map(t => {
-    const label = { album: 'Album', single: 'Singolo', compilation: 'Compilation' }[t.type] + (t.feat ? ', Feat.' : '');
+  const fresh = [], versions = [];
+  const makeRow = (t, match) => {
+    const kind = kindOf(t.name) || (match ? 'Altra versione' : '');
+    const label = [{ album: 'Album', single: 'Singolo', compilation: 'Compilation' }[t.type], t.feat && 'Feat.', kind].filter(Boolean).join(', ');
     const btn = el('button', { textContent: '🗑️', title: 'Escludi' });
-    const row = el('div', { className: 'row' },
-      el('span', {}, t.name, el('small', { textContent: `${t.artists.map(a => a.name).join(', ')} (${t.album})` })),
-      el('em', { className: 'tag', textContent: label }), btn);
-    btn.onclick = () => {
-      excluded.has(t.uri) ? excluded.delete(t.uri) : excluded.add(t.uri);
-      const off = row.classList.toggle('off', excluded.has(t.uri));
+    const info = el('span', {}, t.name, el('small', { textContent: `${t.artists.map(a => a.name).join(', ')} (${t.album})` }));
+    if (match) info.append(el('small', { textContent: `Hai già: ${match.name}` }));
+    const row = el('div', { className: 'row' }, info, el('em', { className: 'tag', textContent: label }), btn);
+    const set = off => {
+      off ? excluded.add(t.uri) : excluded.delete(t.uri);
+      row.classList.toggle('off', off);
       btn.textContent = off ? 'Ripristina' : '🗑️';
       count();
     };
-    return row;
-  });
+    btn.onclick = () => set(!excluded.has(t.uri));
+    return { row, set };
+  };
+  for (const t of add) {
+    const match = related(t, present);
+    (match ? versions : fresh).push(makeRow(t, match));
+  }
+  const section = (heading, items) => items.length ? [el('div', { className: 'bar' },
+    el('h2', { textContent: `${heading} (${items.length})` }),
+    el('button', { textContent: 'Escludi tutte', onclick: () => items.forEach(i => i.set(true)) }),
+    el('button', { textContent: 'Includi tutte', onclick: () => items.forEach(i => i.set(false)) })),
+    ...items.map(i => i.row)] : [];
   count();
-  $('preview').append(el('div', {}, title, ...rows));
+  $('preview').append(el('div', {}, title,
+    ...section('Canzoni che non hai', fresh), ...section('Remix e versioni di brani che hai', versions)));
 }
 
 async function update() {
